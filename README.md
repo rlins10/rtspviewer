@@ -28,7 +28,7 @@ O `pipx` instala o programa em um ambiente isolado dentro da sua pasta de usuár
 ```bash
 python3 -m pip install --user pipx
 python3 -m pipx ensurepath
-pipx install git+https://github.com/USUARIO/rtspviewer.git
+pipx install git+https://github.com/rlins10/rtspviewer.git
 rtspviewer
 ```
 
@@ -37,7 +37,7 @@ rtspviewer
 Linux/macOS:
 
 ```bash
-git clone https://github.com/USUARIO/rtspviewer.git
+git clone https://github.com/rlins10/rtspviewer.git
 cd rtspviewer
 python3 -m venv .venv
 source .venv/bin/activate
@@ -48,7 +48,7 @@ rtspviewer
 Windows (PowerShell):
 
 ```powershell
-git clone https://github.com/USUARIO/rtspviewer.git
+git clone https://github.com/rlins10/rtspviewer.git
 cd rtspviewer
 py -m venv .venv
 .venv\Scripts\Activate.ps1
