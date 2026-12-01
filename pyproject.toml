@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rtspviewer"
+version = "0.1.0"
+description = "Visualizador/monitor de câmeras RTSP da rede local, feito com PySide6."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.6",
+]
+keywords = ["rtsp", "camera", "cftv", "viewer", "pyside6"]
+classifiers = [
+    "Environment :: X11 Applications :: Qt",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video :: Display",
+]
+
+[project.gui-scripts]
+rtspviewer = "rtspviewer.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
