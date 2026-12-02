@@ -1,4 +1,4 @@
-"""Janela principal: grade de câmeras e modo de câmera ampliada."""
+"""Janela principal: grupos, grade de câmeras e modo de câmera ampliada."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import QGridLayout, QMainWindow, QMessageBox, QWidget
 
 from .camera_tile import CameraTile
-from .config import VALID_LAYOUTS, Config, config_path, save_config
+from .config import VALID_LAYOUTS, Config, Group, config_path, save_config
 from .editor import ConfigDialog
 from .layouts import grid_for, position_for
 
@@ -19,6 +19,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 720)
 
         self._config = config
+        self._group_index = 0
         self._tiles: list[CameraTile] = []
         self._focused: CameraTile | None = None
 
@@ -29,10 +30,15 @@ class MainWindow(QMainWindow):
         self._grid.setSpacing(2)
         self.setCentralWidget(central)
 
-        self._build_menus()
-        self._rebuild()
+        self._rotation = QTimer(self)
+        self._rotation.timeout.connect(self._on_rotate)
 
-        if first_run or not self._config.active_cameras():
+        self._build_menus()
+        self._refresh_group_menu()
+        self._rebuild()
+        self._restart_rotation()
+
+        if first_run or not self._config.has_active_cameras():
             QTimer.singleShot(0, self.open_config)
 
     # ------------------------------------------------------------------ menus
@@ -48,8 +54,16 @@ class MainWindow(QMainWindow):
         quit_action.triggered.connect(self.close)
         file_menu.addAction(quit_action)
 
+        self._group_menu = self.menuBar().addMenu("&Grupos")
+        self._next_action = QAction("Próximo grupo", self)
+        self._next_action.setShortcuts([QKeySequence("Right"), QKeySequence("PgDown")])
+        self._next_action.triggered.connect(lambda: self.step_group(1))
+        self._prev_action = QAction("Grupo anterior", self)
+        self._prev_action.setShortcuts([QKeySequence("Left"), QKeySequence("PgUp")])
+        self._prev_action.triggered.connect(lambda: self.step_group(-1))
+
         view_menu = self.menuBar().addMenu("&Exibir")
-        layout_menu = view_menu.addMenu("&Layout")
+        layout_menu = view_menu.addMenu("&Layout do grupo")
         self._layout_group = QActionGroup(self)
         self._layout_group.setExclusive(True)
         self._layout_actions: dict[int, QAction] = {}
@@ -72,9 +86,32 @@ class MainWindow(QMainWindow):
         fullscreen_action.triggered.connect(self.toggle_fullscreen)
         view_menu.addAction(fullscreen_action)
 
+    def _refresh_group_menu(self) -> None:
+        """Recria o menu Grupos (nomes e atalhos 1–9) a partir da configuração."""
+        self._group_menu.clear()
+        self._group_select = QActionGroup(self)
+        self._group_select.setExclusive(True)
+        self._group_actions: list[QAction] = []
+        for index, group in enumerate(self._config.groups):
+            label = group.name.replace("&", "&&")
+            action = QAction(f"{index + 1}  {label}", self)
+            action.setCheckable(True)
+            if index < 9:
+                action.setShortcut(QKeySequence(str(index + 1)))
+            action.triggered.connect(lambda _checked=False, i=index: self.set_group(i))
+            self._group_select.addAction(action)
+            self._group_menu.addAction(action)
+            self._group_actions.append(action)
+        self._group_menu.addSeparator()
+        self._group_menu.addAction(self._next_action)
+        self._group_menu.addAction(self._prev_action)
+
     # ------------------------------------------------------------------- grade
+    def _current_group(self) -> Group:
+        return self._config.groups[self._group_index]
+
     def _rebuild(self) -> None:
-        """Recria os tiles conforme o layout e a lista de câmeras."""
+        """Recria os tiles do grupo atual. Os outros grupos ficam desconectados."""
         self._focused = None
         while self._grid.count():
             self._grid.takeAt(0)
@@ -84,16 +121,24 @@ class MainWindow(QMainWindow):
             tile.deleteLater()
         self._tiles = []
 
-        count = self._config.layout
-        cameras = self._config.active_cameras()
-        for index in range(count):
+        group = self._current_group()
+        cameras = group.active_cameras()
+        for index in range(group.layout):
             tile = CameraTile(self.centralWidget())
             camera = cameras[index] if index < len(cameras) else None
             tile.set_camera(camera, self._config.reconnect_seconds)
             tile.clicked.connect(self._on_tile_clicked)
             self._tiles.append(tile)
 
-        self._layout_actions[count].setChecked(True)
+        self._layout_actions[group.layout].setChecked(True)
+        self._group_actions[self._group_index].setChecked(True)
+        total = len(self._config.groups)
+        if total > 1:
+            self.setWindowTitle(
+                f"rtspviewer — {group.name} ({self._group_index + 1}/{total})"
+            )
+        else:
+            self.setWindowTitle(f"rtspviewer — {group.name}")
         self._apply_layout()
 
     def _apply_layout(self) -> None:
@@ -114,9 +159,10 @@ class MainWindow(QMainWindow):
             self._grid.setColumnStretch(0, 1)
             return
 
-        rows, cols = grid_for(self._config.layout)
+        layout = self._current_group().layout
+        rows, cols = grid_for(layout)
         for index, tile in enumerate(self._tiles):
-            row, col = position_for(index, self._config.layout)
+            row, col = position_for(index, layout)
             self._grid.addWidget(tile, row, col)
             tile.setVisible(True)
             tile.set_active(True)
@@ -124,6 +170,38 @@ class MainWindow(QMainWindow):
             self._grid.setRowStretch(r, 1)
         for c in range(cols):
             self._grid.setColumnStretch(c, 1)
+
+    # ------------------------------------------------------------------ grupos
+    def set_group(self, index: int) -> None:
+        if not 0 <= index < len(self._config.groups):
+            return
+        if index != self._group_index:
+            self._group_index = index
+            self._rebuild()
+        else:
+            self._group_actions[index].setChecked(True)
+        self._restart_rotation()
+
+    def step_group(self, delta: int) -> None:
+        total = len(self._config.groups)
+        if total > 1:
+            self.set_group((self._group_index + delta) % total)
+
+    def _restart_rotation(self) -> None:
+        self._rotation.stop()
+        seconds = self._config.rotate_seconds
+        if seconds > 0 and len(self._config.groups) > 1:
+            self._rotation.start(seconds * 1000)
+
+    def _on_rotate(self) -> None:
+        if self._focused is not None:
+            return  # câmera ampliada: não troca de grupo
+        total = len(self._config.groups)
+        for step in range(1, total):
+            index = (self._group_index + step) % total
+            if self._config.groups[index].active_cameras():  # pula grupos vazios
+                self.set_group(index)
+                return
 
     # ---------------------------------------------------------------- ações
     def _on_tile_clicked(self, tile: CameraTile) -> None:
@@ -137,11 +215,13 @@ class MainWindow(QMainWindow):
         if self._focused is not None:
             self._focused = None
             self._apply_layout()
+            self._restart_rotation()
 
     def set_layout(self, count: int) -> None:
-        if count == self._config.layout:
+        group = self._current_group()
+        if count == group.layout:
             return
-        self._config.layout = count
+        group.layout = count
         self._persist()
         self._rebuild()
 
@@ -152,11 +232,15 @@ class MainWindow(QMainWindow):
             self.showFullScreen()
 
     def open_config(self) -> None:
+        self._rotation.stop()  # evita trocar de grupo com o editor aberto
         dialog = ConfigDialog(self._config.copy(), config_path(), self)
         if dialog.exec() == ConfigDialog.DialogCode.Accepted and dialog.result_config:
             self._config = dialog.result_config
+            self._group_index = min(self._group_index, len(self._config.groups) - 1)
             self._persist()
+            self._refresh_group_menu()
             self._rebuild()
+        self._restart_rotation()
 
     def _persist(self) -> None:
         try:
@@ -176,6 +260,7 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (API do Qt)
+        self._rotation.stop()
         for tile in self._tiles:
             tile.shutdown()
         super().closeEvent(event)

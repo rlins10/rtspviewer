@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rtspviewer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Visualizador/monitor de câmeras RTSP da rede local, feito com PySide6."
 readme = "README.md"
 requires-python = ">=3.10"

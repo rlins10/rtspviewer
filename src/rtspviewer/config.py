@@ -7,6 +7,10 @@ Tudo fica no espaço do usuário (nunca exige root/administrador):
 * macOS:   ~/Library/Application Support/rtspviewer
 
 Este módulo não depende do Qt, para poder ser testado isoladamente.
+
+Formato (versão 2): uma lista de grupos, cada um com nome, layout e câmeras.
+Arquivos da versão 1 (lista única de câmeras) são migrados automaticamente
+para um grupo chamado "Principal".
 """
 
 from __future__ import annotations
@@ -22,13 +26,16 @@ from urllib.parse import urlsplit
 
 APP_NAME = "rtspviewer"
 CONFIG_FILENAME = "config.json"
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 
 VALID_LAYOUTS = (1, 2, 4, 8, 9, 10, 12)
 DEFAULT_LAYOUT = 4
+DEFAULT_GROUP_NAME = "Principal"
 DEFAULT_RECONNECT_SECONDS = 5
 MIN_RECONNECT_SECONDS = 1
 MAX_RECONNECT_SECONDS = 300
+DEFAULT_ROTATE_SECONDS = 0  # 0 = rotação automática desligada
+MAX_ROTATE_SECONDS = 3600
 
 
 def config_dir() -> Path:
@@ -57,6 +64,19 @@ def is_valid_rtsp_url(url: str) -> bool:
     return parts.scheme.lower() in ("rtsp", "rtsps") and bool(parts.hostname)
 
 
+def _valid_layout(value: Any) -> int:
+    ok = isinstance(value, int) and not isinstance(value, bool) and value in VALID_LAYOUTS
+    return value if ok else DEFAULT_LAYOUT
+
+
+def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(low, min(high, number))
+
+
 @dataclass
 class Camera:
     name: str = ""
@@ -77,48 +97,99 @@ class Camera:
         return {"name": self.name, "url": self.url, "enabled": self.enabled}
 
 
+def _parse_cameras(raw: Any) -> list[Camera]:
+    cameras: list[Camera] = []
+    if isinstance(raw, list):
+        for item in raw:
+            cam = Camera.from_dict(item)
+            if cam is not None:
+                cameras.append(cam)
+    return cameras
+
+
 @dataclass
-class Config:
+class Group:
+    name: str = DEFAULT_GROUP_NAME
     layout: int = DEFAULT_LAYOUT
-    reconnect_seconds: int = DEFAULT_RECONNECT_SECONDS
     cameras: list[Camera] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, data: Any) -> "Config":
+    def from_dict(cls, data: Any) -> "Group | None":
         if not isinstance(data, dict):
-            return cls()
-
-        layout = data.get("layout", DEFAULT_LAYOUT)
-        if layout not in VALID_LAYOUTS:
-            layout = DEFAULT_LAYOUT
-
-        try:
-            reconnect = int(data.get("reconnect_seconds", DEFAULT_RECONNECT_SECONDS))
-        except (TypeError, ValueError):
-            reconnect = DEFAULT_RECONNECT_SECONDS
-        reconnect = max(MIN_RECONNECT_SECONDS, min(MAX_RECONNECT_SECONDS, reconnect))
-
-        raw_cameras = data.get("cameras", [])
-        cameras: list[Camera] = []
-        if isinstance(raw_cameras, list):
-            for item in raw_cameras:
-                cam = Camera.from_dict(item)
-                if cam is not None:
-                    cameras.append(cam)
-
-        return cls(layout=layout, reconnect_seconds=reconnect, cameras=cameras)
+            return None
+        return cls(
+            name=str(data.get("name", "")).strip(),
+            layout=_valid_layout(data.get("layout", DEFAULT_LAYOUT)),
+            cameras=_parse_cameras(data.get("cameras", [])),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "version": CONFIG_VERSION,
+            "name": self.name,
             "layout": self.layout,
-            "reconnect_seconds": self.reconnect_seconds,
             "cameras": [c.to_dict() for c in self.cameras],
         }
 
     def active_cameras(self) -> list[Camera]:
         """Câmeras habilitadas e com URL, na ordem configurada."""
         return [c for c in self.cameras if c.enabled and c.url]
+
+
+@dataclass
+class Config:
+    groups: list[Group] = field(default_factory=lambda: [Group()])
+    reconnect_seconds: int = DEFAULT_RECONNECT_SECONDS
+    rotate_seconds: int = DEFAULT_ROTATE_SECONDS
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Config":
+        if not isinstance(data, dict):
+            return cls()
+
+        reconnect = _clamp_int(
+            data.get("reconnect_seconds"),
+            DEFAULT_RECONNECT_SECONDS,
+            MIN_RECONNECT_SECONDS,
+            MAX_RECONNECT_SECONDS,
+        )
+        rotate = _clamp_int(
+            data.get("rotate_seconds"), DEFAULT_ROTATE_SECONDS, 0, MAX_ROTATE_SECONDS
+        )
+
+        groups: list[Group] = []
+        raw_groups = data.get("groups")
+        if isinstance(raw_groups, list):
+            for number, item in enumerate(raw_groups, start=1):
+                group = Group.from_dict(item)
+                if group is None:
+                    continue
+                if not group.name:
+                    group.name = f"Grupo {number}"
+                groups.append(group)
+        elif "cameras" in data:
+            # Versão 1: uma lista única de câmeras e um layout global.
+            groups.append(
+                Group(
+                    name=DEFAULT_GROUP_NAME,
+                    layout=_valid_layout(data.get("layout", DEFAULT_LAYOUT)),
+                    cameras=_parse_cameras(data.get("cameras")),
+                )
+            )
+        if not groups:
+            groups.append(Group())
+
+        return cls(groups=groups, reconnect_seconds=reconnect, rotate_seconds=rotate)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": CONFIG_VERSION,
+            "reconnect_seconds": self.reconnect_seconds,
+            "rotate_seconds": self.rotate_seconds,
+            "groups": [g.to_dict() for g in self.groups],
+        }
+
+    def has_active_cameras(self) -> bool:
+        return any(g.active_cameras() for g in self.groups)
 
     def copy(self) -> "Config":
         return Config.from_dict(self.to_dict())
